@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>BOGGY Trait Analyzer</title>
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.10.0/dist/ethers.umd.min.js"></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #0f0f0f;
+      color: #eee;
+      padding: 40px;
+    }
+    input, button {
+      padding: 10px;
+      font-size: 16px;
+    }
+    button {
+      cursor: pointer;
+      margin-left: 8px;
+    }
+    table {
+      margin-top: 20px;
+      border-collapse: collapse;
+      width: 100%;
+      max-width: 600px;
+    }
+    th, td {
+      border: 1px solid #333;
+      padding: 8px;
+      text-align: left;
+    }
+    th {
+      background: #222;
+    }
+    .error {
+      color: #ff6b6b;
+      margin-top: 12px;
+    }
+  </style>
+</head>
+<body>
+
+<h1>BOGGY Trait Analyzer</h1>
+
+<p>輸入錢包地址（不需連錢包）：</p>
+
+<input id="wallet" type="text" size="46" placeholder="0x..." />
+<button onclick="analyze()">Analyze</button>
+
+<div id="status"></div>
+<div id="result"></div>
+
+<script>
+/* ========= 基本設定 ========= */
+
+const APECHAIN_RPC = "https://rpc.apechain.com"; // 公共 RPC，如不穩可自行替換
+const BOGGY_CONTRACT = "0x5d0563ff947f4ed596a4dAa6F2BE00f4f326b0bc";
+
+const ABI = [
+  "event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)",
+  "function tokenURI(uint256 tokenId) view returns (string)"
+];
+
+const provider = new ethers.JsonRpcProvider(APECHAIN_RPC);
+const contract = new ethers.Contract(BOGGY_CONTRACT, ABI, provider);
+
+/* ========= 工具函式 ========= */
+
+function ipfsToHttp(uri) {
+  if (!uri.startsWith("ipfs://")) return uri;
+  return uri.replace("ipfs://", "https://ipfs.io/ipfs/");
+}
+
+function isAddress(addr) {
+  try {
+    ethers.getAddress(addr);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ========= 核心邏輯 ========= */
+
+async function getOwnedTokenIds(wallet) {
+  const received = await contract.queryFilter(
+    contract.filters.Transfer(null, wallet)
+  );
+  const sent = await contract.queryFilter(
+    contract.filters.Transfer(wallet, null)
+  );
+
+  const receivedIds = received.map(e => e.args.tokenId.toString());
+  const sentSet = new Set(sent.map(e => e.args.tokenId.toString()));
+
+  return receivedIds.filter(id => !sentSet.has(id));
+}
+
+async function fetchMetadata(tokenId) {
+  const uri = await contract.tokenURI(tokenId);
+  const url = ipfsToHttp(uri);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("IPFS fetch failed");
+  return res.json();
+}
+
+async function analyze() {
+  const wallet = document.getElementById("wallet").value.trim();
+  const status = document.getElementById("status");
+  const result = document.getElementById("result");
+
+  status.textContent = "";
+  result.innerHTML = "";
+
+  if (!isAddress(wallet)) {
+    status.innerHTML = '<div class="error">錢包地址格式錯誤</div>';
+    return;
+  }
+
+  status.textContent = "分析中，請稍候（第一次會比較慢）…";
+
+  try {
+    const tokenIds = await getOwnedTokenIds(wallet);
+
+    if (tokenIds.length === 0) {
+      status.textContent = "此地址未持有任何 BOGGY NFT";
+      return;
+    }
+
+    const traitCount = {};
+
+    for (const tokenId of tokenIds) {
+      const metadata = await fetchMetadata(tokenId);
+
+      if (!metadata.attributes) continue;
+
+      for (const attr of metadata.attributes) {
+        const key = `${attr.trait_type}: ${attr.value}`;
+        traitCount[key] = (traitCount[key] || 0) + 1;
+      }
+    }
+
+    status.textContent = `Total BOGGY: ${tokenIds.length}`;
+
+    // 顯示結果
+    let html = "<table><tr><th>Trait</th><th>Count</th></tr>";
+    Object.entries(traitCount)
+      .sort((a, b) => b[1] - a[1])
+      .forEach(([trait, count]) => {
+        html += `<tr><td>${trait}</td><td>${count}</td></tr>`;
+      });
+    html += "</table>";
+
+    result.innerHTML = html;
+
+  } catch (err) {
+    console.error(err);
+    status.innerHTML = '<div class="error">發生錯誤，請稍後再試</div>';
+  }
+}
+</script>
+
+</body>
+</html>
