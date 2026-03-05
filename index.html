@@ -2,49 +2,23 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <title>BOGGY Trait Analyzer</title>
+  <title>BOGGY Trait Analyzer (本機/個人使用)</title>
   <script src="https://cdn.jsdelivr.net/npm/ethers@6.10.0/dist/ethers.umd.min.js"></script>
   <style>
-    body {
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-      background: #0f0f0f;
-      color: #eee;
-      padding: 40px;
-    }
-    input, button {
-      padding: 10px;
-      font-size: 16px;
-    }
-    button {
-      cursor: pointer;
-      margin-left: 8px;
-    }
-    table {
-      margin-top: 20px;
-      border-collapse: collapse;
-      width: 100%;
-      max-width: 600px;
-    }
-    th, td {
-      border: 1px solid #333;
-      padding: 8px;
-      text-align: left;
-    }
-    th {
-      background: #222;
-    }
-    .error {
-      color: #ff6b6b;
-      margin-top: 12px;
-    }
+    body { font-family: system-ui; background:#0f0f0f; color:#eee; padding:40px; }
+    input, button { padding:10px; font-size:16px; }
+    button { cursor:pointer; margin-left:8px; }
+    table { margin-top:20px; border-collapse:collapse; width:100%; max-width:600px; }
+    th, td { border:1px solid #333; padding:8px; text-align:left; }
+    th { background:#222; }
+    .error { color:#ff6b6b; margin-top:12px; }
   </style>
 </head>
 <body>
 
-<h1>BOGGY Trait Analyzer</h1>
+<h1>BOGGY Trait Analyzer (個人使用版)</h1>
 
-<p>輸入錢包地址（不需連錢包）：</p>
-
+<p>輸入錢包地址：</p>
 <input id="wallet" type="text" size="46" placeholder="0x..." />
 <button onclick="analyze()">Analyze</button>
 
@@ -52,8 +26,7 @@
 <div id="result"></div>
 
 <script>
-/* ========= 基本設定 ========= */
-const APECHAIN_RPC = "https://rpc.ankr.com/ape_chain"; // 更穩定的公共 RPC
+const APECHAIN_RPC = "https://rpc.ankr.com/ape_chain"; // 個人使用，可能公開會被拒
 const BOGGY_CONTRACT = "0x5d0563ff947f4ed596a4dAa6F2BE00f4f326b0bc";
 
 const ABI = [
@@ -64,44 +37,19 @@ const ABI = [
 const provider = new ethers.JsonRpcProvider(APECHAIN_RPC);
 const contract = new ethers.Contract(BOGGY_CONTRACT, ABI, provider);
 
-/* ========= 工具函式 ========= */
-const gateways = [
-  "https://ipfs.io/ipfs/",
-  "https://cloudflare-ipfs.com/ipfs/"
-];
-
 function ipfsToHttp(uri) {
   if (!uri.startsWith("ipfs://")) return uri;
-  return uri.replace("ipfs://", "");
+  return uri.replace("ipfs://", "https://ipfs.io/ipfs/");
 }
 
 function isAddress(addr) {
-  try {
-    ethers.getAddress(addr);
-    return true;
-  } catch {
-    return false;
-  }
+  try { ethers.getAddress(addr); return true; }
+  catch { return false; }
 }
 
-async function fetchWithFallback(cid) {
-  for (const gw of gateways) {
-    try {
-      const res = await fetch(gw + cid, { cache: "no-cache" });
-      if (res.ok) return res.json();
-    } catch {}
-  }
-  throw new Error("IPFS fetch failed (all gateways failed)");
-}
-
-/* ========= 核心邏輯 ========= */
 async function getOwnedTokenIds(wallet) {
-  const received = await contract.queryFilter(
-    contract.filters.Transfer(null, wallet)
-  );
-  const sent = await contract.queryFilter(
-    contract.filters.Transfer(wallet, null)
-  );
+  const received = await contract.queryFilter(contract.filters.Transfer(null, wallet));
+  const sent = await contract.queryFilter(contract.filters.Transfer(wallet, null));
 
   const receivedIds = received.map(e => e.args.tokenId.toString());
   const sentSet = new Set(sent.map(e => e.args.tokenId.toString()));
@@ -111,15 +59,16 @@ async function getOwnedTokenIds(wallet) {
 
 async function fetchMetadata(tokenId) {
   const uri = await contract.tokenURI(tokenId);
-  const cid = ipfsToHttp(uri);
-  return await fetchWithFallback(cid);
+  const url = ipfsToHttp(uri);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("IPFS 讀取失敗");
+  return res.json();
 }
 
 async function analyze() {
   const wallet = document.getElementById("wallet").value.trim();
   const status = document.getElementById("status");
   const result = document.getElementById("result");
-
   status.textContent = "";
   result.innerHTML = "";
 
@@ -128,51 +77,43 @@ async function analyze() {
     return;
   }
 
-  status.textContent = "分析中，請稍候（第一次會比較慢）…";
+  status.textContent = "分析中，請稍候…（第一次會慢，且僅個人可用）";
 
   try {
     const tokenIds = await getOwnedTokenIds(wallet);
-
-    if (tokenIds.length === 0) {
+    if (!tokenIds || tokenIds.length === 0) {
       status.textContent = "此地址未持有任何 BOGGY NFT";
       return;
     }
 
     const traitCount = {};
-
     for (const tokenId of tokenIds) {
-      let metadata;
       try {
-        metadata = await fetchMetadata(tokenId);
-      } catch (e) {
-        console.warn(`Token ${tokenId} metadata 讀取失敗`, e);
-        continue; // 跳過失敗 token
-      }
-
-      if (!metadata.attributes) continue;
-
-      for (const attr of metadata.attributes) {
-        const key = `${attr.trait_type}: ${attr.value}`;
-        traitCount[key] = (traitCount[key] || 0) + 1;
+        const metadata = await fetchMetadata(tokenId);
+        if (!metadata.attributes) continue;
+        for (const attr of metadata.attributes) {
+          const key = `${attr.trait_type}: ${attr.value}`;
+          traitCount[key] = (traitCount[key] || 0) + 1;
+        }
+      } catch {
+        console.warn(`Token ${tokenId} IPFS 讀取失敗，跳過`);
       }
     }
 
     status.textContent = `Total BOGGY: ${tokenIds.length}`;
 
-    // 顯示結果
     let html = "<table><tr><th>Trait</th><th>Count</th></tr>";
     Object.entries(traitCount)
-      .sort((a, b) => b[1] - a[1])
-      .forEach(([trait, count]) => {
+      .sort((a,b)=>b[1]-a[1])
+      .forEach(([trait,count])=>{
         html += `<tr><td>${trait}</td><td>${count}</td></tr>`;
       });
     html += "</table>";
-
     result.innerHTML = html;
 
   } catch (err) {
     console.error(err);
-    status.innerHTML = `<div class="error">分析失敗：${err.message}</div>`;
+    status.innerHTML = `<div class="error">分析失敗（可能因公開使用被 RPC 拒絕）：${err.message}</div>`;
   }
 }
 </script>
