@@ -53,8 +53,7 @@
 
 <script>
 /* ========= 基本設定 ========= */
-
-const APECHAIN_RPC = "https://rpc.apechain.com"; // 公共 RPC，如不穩可自行替換
+const APECHAIN_RPC = "https://rpc.ankr.com/ape_chain"; // 更穩定的公共 RPC
 const BOGGY_CONTRACT = "0x5d0563ff947f4ed596a4dAa6F2BE00f4f326b0bc";
 
 const ABI = [
@@ -66,10 +65,14 @@ const provider = new ethers.JsonRpcProvider(APECHAIN_RPC);
 const contract = new ethers.Contract(BOGGY_CONTRACT, ABI, provider);
 
 /* ========= 工具函式 ========= */
+const gateways = [
+  "https://ipfs.io/ipfs/",
+  "https://cloudflare-ipfs.com/ipfs/"
+];
 
 function ipfsToHttp(uri) {
   if (!uri.startsWith("ipfs://")) return uri;
-  return uri.replace("ipfs://", "https://ipfs.io/ipfs/");
+  return uri.replace("ipfs://", "");
 }
 
 function isAddress(addr) {
@@ -81,8 +84,17 @@ function isAddress(addr) {
   }
 }
 
-/* ========= 核心邏輯 ========= */
+async function fetchWithFallback(cid) {
+  for (const gw of gateways) {
+    try {
+      const res = await fetch(gw + cid, { cache: "no-cache" });
+      if (res.ok) return res.json();
+    } catch {}
+  }
+  throw new Error("IPFS fetch failed (all gateways failed)");
+}
 
+/* ========= 核心邏輯 ========= */
 async function getOwnedTokenIds(wallet) {
   const received = await contract.queryFilter(
     contract.filters.Transfer(null, wallet)
@@ -99,10 +111,8 @@ async function getOwnedTokenIds(wallet) {
 
 async function fetchMetadata(tokenId) {
   const uri = await contract.tokenURI(tokenId);
-  const url = ipfsToHttp(uri);
-  const res = await fetch(url);
-  if (!res.ok) throw new Error("IPFS fetch failed");
-  return res.json();
+  const cid = ipfsToHttp(uri);
+  return await fetchWithFallback(cid);
 }
 
 async function analyze() {
@@ -131,7 +141,13 @@ async function analyze() {
     const traitCount = {};
 
     for (const tokenId of tokenIds) {
-      const metadata = await fetchMetadata(tokenId);
+      let metadata;
+      try {
+        metadata = await fetchMetadata(tokenId);
+      } catch (e) {
+        console.warn(`Token ${tokenId} metadata 讀取失敗`, e);
+        continue; // 跳過失敗 token
+      }
 
       if (!metadata.attributes) continue;
 
@@ -156,7 +172,7 @@ async function analyze() {
 
   } catch (err) {
     console.error(err);
-    status.innerHTML = '<div class="error">發生錯誤，請稍後再試</div>';
+    status.innerHTML = `<div class="error">分析失敗：${err.message}</div>`;
   }
 }
 </script>
